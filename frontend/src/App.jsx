@@ -8,7 +8,7 @@ function App() {
     const checkBackend = async () => {
       try {
         const response = await axios.get(
-          "http://localhost:5000/api/health"
+          "http://localhost:5001/api/health"
         );
 
         setMessage(response.data.message);
