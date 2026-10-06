@@ -27,8 +27,11 @@ A full-stack career recommendation platform that analyzes a user's education, sk
 - Node.js
 - Express.js
 - REST API
+<<<<<<< HEAD
 - JWT
 - bcrypt
+=======
+>>>>>>> 5296886 (feat: add career analysis and learning roadmap)
 
 ### Database
 - PostgreSQL
@@ -39,6 +42,7 @@ A full-stack career recommendation platform that analyzes a user's education, sk
 - VS Code
 - Postman
 
+<<<<<<< HEAD
 ## How It Works
 
 The application takes the user's education, technical skills, and areas of interest, then compares the supplied skills with the skill requirements defined for different career paths.
@@ -216,3 +220,21 @@ B.Tech Computer Science & Engineering
 Indian Institute of Information Technology, Una
 
 GitHub: https://github.com/singhkavyanshu-hash
+=======
+## 🧠 How It Works
+
+The application takes the user's:
+
+- Education
+- Technical skills
+- Areas of interest
+
+and compares the provided skills against the skill requirements
+defined for different career paths.
+
+The system calculates a career match score using:
+
+```text
+Match Score =
+(Number of matched skills / Total required skills) × 100
+>>>>>>> 5296886 (feat: add career analysis and learning roadmap)

@@ -1,29 +1,20 @@
-# Dependencies
-node_modules/
-
 # Environment variables
 .env
-.env.*
-!.env.example
+backend/.env
+frontend/.env
+
+# Dependencies
+node_modules/
+frontend/node_modules/
+backend/node_modules/
 
 # Build output
 dist/
-build/
+frontend/dist/
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
+# Logs
+*.log
+npm-debug.log*
 
-# ML generated files
-ml-service/trained_models/
-ml-service/data/processed/
-
-# IDE
-.vscode/
-.idea/
-
-# OS
+# OS files
 .DS_Store
-Thumbs.db
