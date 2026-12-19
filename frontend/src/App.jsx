@@ -1,7 +1,7 @@
 import { useState } from "react";
 import "./App.css";
 
-const API_BASE = "http://localhost:5001/api";
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5001/api";
 
 function App() {
   const [token, setToken] = useState(() => localStorage.getItem("token") || "");
@@ -23,6 +23,47 @@ function App() {
   const [error, setError] = useState("");
   const [selectedCareer, setSelectedCareer] = useState(null);
 
+  const [view, setView] = useState("analyze"); // "analyze" | "history"
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    setToken("");
+    setRecommendations([]);
+    setSelectedCareer(null);
+    setHistory([]);
+    setView("analyze");
+  };
+
+  const fetchHistory = async () => {
+    setHistoryLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`${API_BASE}/career/history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        handleLogout();
+        throw new Error("Session expired. Please log in again.");
+      }
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Failed to load history");
+      }
+      setHistory(data.history || []);
+    } catch (err) {
+      setError(err.message || "Unable to fetch analysis history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const handleOpenHistory = () => {
+    setView("history");
+    fetchHistory();
+  };
+
   const handleAuth = async (e) => {
     e.preventDefault();
     setAuthLoading(true);
@@ -30,7 +71,9 @@ function App() {
 
     try {
       const endpoint =
-        authMode === "login" ? `${API_BASE}/auth/login` : `${API_BASE}/auth/register`;
+        authMode === "login"
+          ? `${API_BASE}/auth/login`
+          : `${API_BASE}/auth/register`;
       const payload =
         authMode === "login"
           ? { email: authForm.email, password: authForm.password }
@@ -60,13 +103,6 @@ function App() {
     } finally {
       setAuthLoading(false);
     }
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    setToken("");
-    setRecommendations([]);
-    setSelectedCareer(null);
   };
 
   const handleResumeUpload = async (e) => {
@@ -162,7 +198,9 @@ function App() {
       <div className="app">
         <section className="hero">
           <h1>Career Analyzer</h1>
-          <p>Sign in to upload your resume and get ML-powered career recommendations.</p>
+          <p>
+            Sign in to upload your resume and get ML-powered career recommendations.
+          </p>
         </section>
 
         <div className="container auth-container">
@@ -198,7 +236,9 @@ function App() {
                     type="text"
                     placeholder="Kavyanshu Singh"
                     value={authForm.name}
-                    onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
+                    onChange={(e) =>
+                      setAuthForm({ ...authForm, name: e.target.value })
+                    }
                     required
                   />
                 </>
@@ -209,7 +249,9 @@ function App() {
                 type="email"
                 placeholder="you@example.com"
                 value={authForm.email}
-                onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+                onChange={(e) =>
+                  setAuthForm({ ...authForm, email: e.target.value })
+                }
                 required
               />
 
@@ -218,7 +260,9 @@ function App() {
                 type="password"
                 placeholder="Enter your password"
                 value={authForm.password}
-                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                onChange={(e) =>
+                  setAuthForm({ ...authForm, password: e.target.value })
+                }
                 required
               />
 
@@ -243,156 +287,228 @@ function App() {
       {/* Hero Section */}
       <section className="hero">
         <div className="top-bar">
+          <div className="nav-tabs">
+            <button
+              type="button"
+              className={view === "analyze" ? "nav-button active" : "nav-button"}
+              onClick={() => setView("analyze")}
+            >
+              Analyzer
+            </button>
+            <button
+              type="button"
+              className={view === "history" ? "nav-button active" : "nav-button"}
+              onClick={handleOpenHistory}
+            >
+              History
+            </button>
+          </div>
           <button className="logout-button" onClick={handleLogout}>
             Logout
           </button>
         </div>
         <h1>Career Analyzer</h1>
         <p>
-          Upload your resume or enter your skills to get hybrid ML-powered career matches.
+          Upload your resume or enter your skills to get hybrid ML-powered career
+          matches.
         </p>
       </section>
 
-      <div className="container">
-        {/* Input Form */}
-        <div className="card">
-          <h2>Analyze Your Profile</h2>
+      {view === "analyze" ? (
+        <div className="container">
+          {/* Input Form */}
+          <div className="card">
+            <h2>Analyze Your Profile</h2>
 
-          {/* Resume Upload */}
-          <div className="upload-box">
-            <label htmlFor="resume-upload" className="upload-label">
-              {uploading
-                ? "Parsing Resume with ML..."
-                : resumeFile
-                ? `Uploaded: ${resumeFile.name} (Click to change)`
-                : "Upload PDF Resume (Auto-fill Skills)"}
-            </label>
-            <input
-              id="resume-upload"
-              type="file"
-              accept=".pdf"
-              onChange={handleResumeUpload}
-              disabled={uploading}
-            />
-            {uploadMessage && <p className="upload-success">{uploadMessage}</p>}
-          </div>
-
-          <form onSubmit={handleAnalyze}>
-            <label>Skills (comma-separated)</label>
-            <textarea
-              rows="3"
-              placeholder="Java, JavaScript, React, HTML, CSS..."
-              value={skills}
-              onChange={(e) => setSkills(e.target.value)}
-              required
-            />
-
-            <label>Interests</label>
-            <input
-              type="text"
-              placeholder="Web Development, Software Engineering..."
-              value={interests}
-              onChange={(e) => setInterests(e.target.value)}
-            />
-
-            <label>Education</label>
-            <input
-              type="text"
-              placeholder="B.Tech Computer Science"
-              value={education}
-              onChange={(e) => setEducation(e.target.value)}
-              required
-            />
-
-            <button type="submit" disabled={loading}>
-              {loading ? "Analyzing Profile..." : "Analyze My Career"}
-            </button>
-          </form>
-
-          {error && <p className="error">{error}</p>}
-        </div>
-
-        {/* Results Section */}
-        {recommendations.length > 0 && (
-          <section className="results">
-            <div className="results-header">
-              <h2>Career Recommendations</h2>
-              <p>Ranked using 60% weighted exact skill match + 40% ML semantic similarity.</p>
+            {/* Resume Upload */}
+            <div className="upload-box">
+              <label htmlFor="resume-upload" className="upload-label">
+                {uploading
+                  ? "Parsing Resume with ML..."
+                  : resumeFile
+                  ? `Uploaded: ${resumeFile.name} (Click to change)`
+                  : "Upload PDF Resume (Auto-fill Skills)"}
+              </label>
+              <input
+                id="resume-upload"
+                type="file"
+                accept=".pdf"
+                onChange={handleResumeUpload}
+                disabled={uploading}
+              />
+              {uploadMessage && <p className="upload-success">{uploadMessage}</p>}
             </div>
 
-            {recommendations.map((career, index) => (
-              <div className="career-card" key={career.career}>
-                <div className="career-header">
-                  <div>
-                    <span className="rank">#{index + 1}</span>
-                    <h3>{career.career}</h3>
+            <form onSubmit={handleAnalyze}>
+              <label>Skills (comma-separated)</label>
+              <textarea
+                rows="3"
+                placeholder="Java, JavaScript, React, HTML, CSS..."
+                value={skills}
+                onChange={(e) => setSkills(e.target.value)}
+                required
+              />
+
+              <label>Interests</label>
+              <input
+                type="text"
+                placeholder="Web Development, Software Engineering..."
+                value={interests}
+                onChange={(e) => setInterests(e.target.value)}
+              />
+
+              <label>Education</label>
+              <input
+                type="text"
+                placeholder="B.Tech Computer Science"
+                value={education}
+                onChange={(e) => setEducation(e.target.value)}
+                required
+              />
+
+              <button type="submit" disabled={loading}>
+                {loading ? "Analyzing Profile..." : "Analyze My Career"}
+              </button>
+            </form>
+
+            {error && <p className="error">{error}</p>}
+          </div>
+
+          {/* Results Section */}
+          {recommendations.length > 0 && (
+            <section className="results">
+              <div className="results-header">
+                <h2>Career Recommendations</h2>
+                <p>
+                  Ranked using 60% weighted exact skill match + 40% ML semantic
+                  similarity.
+                </p>
+              </div>
+
+              {recommendations.map((career, index) => (
+                <div className="career-card" key={career.career}>
+                  <div className="career-header">
+                    <div>
+                      <span className="rank">#{index + 1}</span>
+                      <h3>{career.career}</h3>
+                    </div>
+
+                    <span className="match-score">{career.matchScore}% Match</span>
                   </div>
 
-                  <span className="match-score">{career.matchScore}% Match</span>
-                </div>
+                  {career.description && (
+                    <p className="career-description">{career.description}</p>
+                  )}
 
-                {career.description && (
-                  <p className="career-description">{career.description}</p>
-                )}
-
-                <div className="progress">
-                  <div
-                    className="progress-bar"
-                    style={{ width: `${career.matchScore}%` }}
-                  />
-                </div>
-
-                {/* Hybrid ML Score Breakdown */}
-                {(career.exactScore !== undefined ||
-                  career.semanticScore !== undefined) && (
-                  <div className="score-breakdown">
-                    <span className="score-pill exact">
-                      Exact Skill Match: {career.exactScore ?? 0}%
-                    </span>
-                    <span className="score-pill semantic">
-                      ML Semantic Match: {career.semanticScore ?? 0}%
-                    </span>
+                  <div className="progress">
+                    <div
+                      className="progress-bar"
+                      style={{ width: `${career.matchScore}%` }}
+                    />
                   </div>
-                )}
 
-                <div className="skills-section">
-                  <div>
-                    <h4>Matched Skills</h4>
+                  {/* Hybrid ML Score Breakdown */}
+                  {(career.exactScore !== undefined ||
+                    career.semanticScore !== undefined) && (
+                    <div className="score-breakdown">
+                      <span className="score-pill exact">
+                        Exact Skill Match: {career.exactScore ?? 0}%
+                      </span>
+                      <span className="score-pill semantic">
+                        ML Semantic Match: {career.semanticScore ?? 0}%
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="skills-section">
+                    <div>
+                      <h4>Matched Skills</h4>
+                      <div className="skill-list">
+                        {career.matchedSkills.map((skill) => (
+                          <span className="skill matched" key={skill}>
+                            {skill}
+                          </span>
+                        ))}
+                        {career.matchedSkills.length === 0 && (
+                          <p>No matching skills found.</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <h4>Skills to Learn</h4>
+                      <div className="skill-list">
+                        {career.skillGaps.map((skill) => (
+                          <span className="skill gap" key={skill}>
+                            {skill}
+                          </span>
+                        ))}
+                        {career.skillGaps.length === 0 && (
+                          <span className="skill matched">
+                            All core skills matched!
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    className="roadmap-button"
+                    onClick={() => setSelectedCareer(career)}
+                  >
+                    View Learning Roadmap
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      ) : (
+        <div className="container">
+          <div className="card">
+            <h2>Analysis History</h2>
+            {error && <p className="error">{error}</p>}
+            {historyLoading && <p>Loading past analyses...</p>}
+            {!historyLoading && history.length === 0 && (
+              <p className="career-description">
+                No past analyses yet. Run your first career analysis to see it
+                here.
+              </p>
+            )}
+            {!historyLoading &&
+              history.map((item) => {
+                const topRec = item.career_recommendations?.[0];
+                return (
+                  <div className="career-card" key={item.analysis_id}>
+                    <div className="career-header">
+                      <div>
+                        <span className="rank">
+                          {new Date(item.created_at).toLocaleDateString()}
+                        </span>
+                        <h3>{topRec?.career || "Career Analysis"}</h3>
+                      </div>
+                      <span className="match-score">
+                        {item.match_score}% Match
+                      </span>
+                    </div>
+                    {item.education && (
+                      <p className="career-description">
+                        Education: {item.education}
+                      </p>
+                    )}
                     <div className="skill-list">
-                      {career.matchedSkills.map((skill) => (
+                      {(item.skills || []).map((skill) => (
                         <span className="skill matched" key={skill}>
                           {skill}
                         </span>
                       ))}
-                      {career.matchedSkills.length === 0 && (
-                        <p>No matching skills found.</p>
-                      )}
                     </div>
                   </div>
-
-                  <div>
-                    <h4>Skills to Learn</h4>
-                    <div className="skill-list">
-                      {career.skillGaps.map((skill) => (
-                        <span className="skill gap" key={skill}>
-                          {skill}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  className="roadmap-button"
-                  onClick={() => setSelectedCareer(career)}
-                >
-                  View Learning Roadmap
-                </button>
-              </div>
-            ))}
-          </section>
-        )}
-      </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
 
       {/* Roadmap Modal */}
       {selectedCareer && (
@@ -445,7 +561,9 @@ function App() {
                 <div className="roadmap-step" key={index}>
                   <div className="step-number">{index + 1}</div>
                   <div>
-                    <strong>{typeof step === "string" ? step : step.title}</strong>
+                    <strong>
+                      {typeof step === "string" ? step : step.title}
+                    </strong>
                     {typeof step === "object" && step.description && (
                       <p>{step.description}</p>
                     )}
@@ -457,8 +575,8 @@ function App() {
             <div className="roadmap-footer">
               <strong>Next recommended action:</strong>
               <p>
-                Focus on the missing skills shown in your career analysis and build
-                projects that demonstrate them.
+                Focus on the missing skills shown in your career analysis and
+                build projects that demonstrate them.
               </p>
             </div>
           </div>

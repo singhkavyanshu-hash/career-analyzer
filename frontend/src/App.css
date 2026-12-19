@@ -451,3 +451,46 @@ button:disabled {
   color: #7ee787;
   border: 1px solid rgba(46, 160, 67, 0.35);
 }
+
+.top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  max-width: 1000px;
+  margin: 0 auto 20px;
+  padding: 0 20px;
+}
+
+.nav-tabs {
+  display: flex;
+  gap: 10px;
+}
+
+.nav-button {
+  margin-top: 0;
+  padding: 8px 18px;
+  font-size: 14px;
+  background: transparent;
+  border: 1px solid #363c4d;
+  color: #a8b0c0;
+}
+
+.nav-button:hover {
+  background: #252936;
+  color: white;
+}
+
+.nav-button.active {
+  background: #646cff;
+  border-color: #646cff;
+  color: white;
+}
+
+.logout-button {
+  margin-top: 0;
+  padding: 8px 18px;
+  font-size: 14px;
+  background: transparent;
+  border: 1px solid #363c4d;
+  color: #a8b0c0;
+}
