@@ -1,17 +1,117 @@
 import { useState } from "react";
 import "./App.css";
 
-const API_URL = "http://localhost:5001/api/career";
+const API_BASE = "http://localhost:5001/api";
 
 function App() {
+  const [token, setToken] = useState(() => localStorage.getItem("token") || "");
+  const [authMode, setAuthMode] = useState("login");
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
+
   const [skills, setSkills] = useState("");
   const [interests, setInterests] = useState("");
   const [education, setEducation] = useState("");
+
+  const [resumeFile, setResumeFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState("");
 
   const [recommendations, setRecommendations] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selectedCareer, setSelectedCareer] = useState(null);
+
+  const handleAuth = async (e) => {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthError("");
+
+    try {
+      const endpoint =
+        authMode === "login" ? `${API_BASE}/auth/login` : `${API_BASE}/auth/register`;
+      const payload =
+        authMode === "login"
+          ? { email: authForm.email, password: authForm.password }
+          : authForm;
+
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || (!data.token && authMode === "login")) {
+        throw new Error(data.message || "Authentication failed");
+      }
+
+      if (data.token) {
+        localStorage.setItem("token", data.token);
+        setToken(data.token);
+      } else {
+        setAuthMode("login");
+        setAuthError("Registered! Please log in with your email and password.");
+      }
+    } catch (err) {
+      setAuthError(err.message || "Authentication failed");
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    setToken("");
+    setRecommendations([]);
+    setSelectedCareer(null);
+  };
+
+  const handleResumeUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setResumeFile(file);
+    setUploading(true);
+    setUploadMessage("");
+    setError("");
+
+    try {
+      const formData = new FormData();
+      formData.append("resume", file);
+
+      const response = await fetch(`${API_BASE}/career/upload-resume`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      });
+
+      const data = await response.json();
+
+      if (response.status === 401) {
+        handleLogout();
+        throw new Error("Session expired. Please log in again.");
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Failed to parse resume");
+      }
+
+      const extracted = data.extractedSkills || [];
+      setSkills(extracted.join(", "));
+      setUploadMessage(
+        `Extracted ${extracted.length} skills from ${data.filename}. Review or edit below before analyzing.`
+      );
+    } catch (err) {
+      setError(err.message || "Resume upload failed");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const handleAnalyze = async (e) => {
     e.preventDefault();
@@ -21,10 +121,11 @@ function App() {
     setRecommendations([]);
 
     try {
-      const response = await fetch(`${API_URL}/analyze`, {
+      const response = await fetch(`${API_BASE}/career/analyze`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           skills: skills.split(",").map((s) => s.trim()).filter(Boolean),
@@ -35,6 +136,11 @@ function App() {
 
       const data = await response.json();
 
+      if (response.status === 401) {
+        handleLogout();
+        throw new Error("Session expired. Please log in again.");
+      }
+
       if (!response.ok || !data.success) {
         throw new Error(data.message || "Career analysis failed");
       }
@@ -43,34 +149,136 @@ function App() {
     } catch (err) {
       console.error("Analysis error:", err);
       setError(
-        "Unable to analyze your profile. Please check whether the backend is running."
+        err.message ||
+          "Unable to analyze your profile. Please check whether the backend is running."
       );
     } finally {
       setLoading(false);
     }
   };
 
+  if (!token) {
+    return (
+      <div className="app">
+        <section className="hero">
+          <h1>Career Analyzer</h1>
+          <p>Sign in to upload your resume and get ML-powered career recommendations.</p>
+        </section>
+
+        <div className="container auth-container">
+          <div className="card">
+            <div className="auth-tabs">
+              <button
+                type="button"
+                className={authMode === "login" ? "tab active" : "tab"}
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError("");
+                }}
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                className={authMode === "register" ? "tab active" : "tab"}
+                onClick={() => {
+                  setAuthMode("register");
+                  setAuthError("");
+                }}
+              >
+                Register
+              </button>
+            </div>
+
+            <form onSubmit={handleAuth}>
+              {authMode === "register" && (
+                <>
+                  <label>Name</label>
+                  <input
+                    type="text"
+                    placeholder="Kavyanshu Singh"
+                    value={authForm.name}
+                    onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
+                    required
+                  />
+                </>
+              )}
+
+              <label>Email</label>
+              <input
+                type="email"
+                placeholder="you@example.com"
+                value={authForm.email}
+                onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+                required
+              />
+
+              <label>Password</label>
+              <input
+                type="password"
+                placeholder="Enter your password"
+                value={authForm.password}
+                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                required
+              />
+
+              <button type="submit" disabled={authLoading}>
+                {authLoading
+                  ? "Please wait..."
+                  : authMode === "login"
+                  ? "Login"
+                  : "Create Account"}
+              </button>
+            </form>
+
+            {authError && <p className="error">{authError}</p>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
-
       {/* Hero Section */}
       <section className="hero">
+        <div className="top-bar">
+          <button className="logout-button" onClick={handleLogout}>
+            Logout
+          </button>
+        </div>
         <h1>Career Analyzer</h1>
         <p>
-          Discover your ideal career path based on your skills,
-          interests and education.
+          Upload your resume or enter your skills to get hybrid ML-powered career matches.
         </p>
       </section>
 
       <div className="container">
-
         {/* Input Form */}
         <div className="card">
           <h2>Analyze Your Profile</h2>
 
-          <form onSubmit={handleAnalyze}>
+          {/* Resume Upload */}
+          <div className="upload-box">
+            <label htmlFor="resume-upload" className="upload-label">
+              {uploading
+                ? "Parsing Resume with ML..."
+                : resumeFile
+                ? `Uploaded: ${resumeFile.name} (Click to change)`
+                : "Upload PDF Resume (Auto-fill Skills)"}
+            </label>
+            <input
+              id="resume-upload"
+              type="file"
+              accept=".pdf"
+              onChange={handleResumeUpload}
+              disabled={uploading}
+            />
+            {uploadMessage && <p className="upload-success">{uploadMessage}</p>}
+          </div>
 
-            <label>Skills</label>
+          <form onSubmit={handleAnalyze}>
+            <label>Skills (comma-separated)</label>
             <textarea
               rows="3"
               placeholder="Java, JavaScript, React, HTML, CSS..."
@@ -99,7 +307,6 @@ function App() {
             <button type="submit" disabled={loading}>
               {loading ? "Analyzing Profile..." : "Analyze My Career"}
             </button>
-
           </form>
 
           {error && <p className="error">{error}</p>}
@@ -108,27 +315,25 @@ function App() {
         {/* Results Section */}
         {recommendations.length > 0 && (
           <section className="results">
-
             <div className="results-header">
               <h2>Career Recommendations</h2>
-              <p>
-                Based on your skills, interests and educational background.
-              </p>
+              <p>Ranked using 60% weighted exact skill match + 40% ML semantic similarity.</p>
             </div>
 
             {recommendations.map((career, index) => (
               <div className="career-card" key={career.career}>
-
                 <div className="career-header">
                   <div>
                     <span className="rank">#{index + 1}</span>
                     <h3>{career.career}</h3>
                   </div>
 
-                  <span className="match-score">
-                    {career.matchScore}% Match
-                  </span>
+                  <span className="match-score">{career.matchScore}% Match</span>
                 </div>
+
+                {career.description && (
+                  <p className="career-description">{career.description}</p>
+                )}
 
                 <div className="progress">
                   <div
@@ -137,8 +342,20 @@ function App() {
                   />
                 </div>
 
-                <div className="skills-section">
+                {/* Hybrid ML Score Breakdown */}
+                {(career.exactScore !== undefined ||
+                  career.semanticScore !== undefined) && (
+                  <div className="score-breakdown">
+                    <span className="score-pill exact">
+                      Exact Skill Match: {career.exactScore ?? 0}%
+                    </span>
+                    <span className="score-pill semantic">
+                      ML Semantic Match: {career.semanticScore ?? 0}%
+                    </span>
+                  </div>
+                )}
 
+                <div className="skills-section">
                   <div>
                     <h4>Matched Skills</h4>
                     <div className="skill-list">
@@ -163,7 +380,6 @@ function App() {
                       ))}
                     </div>
                   </div>
-
                 </div>
 
                 <button
@@ -172,26 +388,16 @@ function App() {
                 >
                   View Learning Roadmap
                 </button>
-
               </div>
             ))}
-
           </section>
         )}
-
       </div>
 
       {/* Roadmap Modal */}
       {selectedCareer && (
-        <div
-          className="modal-overlay"
-          onClick={() => setSelectedCareer(null)}
-        >
-          <div
-            className="roadmap-modal"
-            onClick={(e) => e.stopPropagation()}
-          >
-
+        <div className="modal-overlay" onClick={() => setSelectedCareer(null)}>
+          <div className="roadmap-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <div>
                 <span className="modal-label">CAREER ROADMAP</span>
@@ -215,11 +421,21 @@ function App() {
               <div className="progress">
                 <div
                   className="progress-bar"
-                  style={{
-                    width: `${selectedCareer.matchScore}%`,
-                  }}
+                  style={{ width: `${selectedCareer.matchScore}%` }}
                 />
               </div>
+
+              {(selectedCareer.exactScore !== undefined ||
+                selectedCareer.semanticScore !== undefined) && (
+                <div className="score-breakdown">
+                  <span className="score-pill exact">
+                    Exact: {selectedCareer.exactScore ?? 0}%
+                  </span>
+                  <span className="score-pill semantic">
+                    Semantic: {selectedCareer.semanticScore ?? 0}%
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="roadmap">
@@ -228,12 +444,8 @@ function App() {
               {selectedCareer.roadmap.map((step, index) => (
                 <div className="roadmap-step" key={index}>
                   <div className="step-number">{index + 1}</div>
-
                   <div>
-                    <strong>
-                      {typeof step === "string" ? step : step.title}
-                    </strong>
-
+                    <strong>{typeof step === "string" ? step : step.title}</strong>
                     {typeof step === "object" && step.description && (
                       <p>{step.description}</p>
                     )}
@@ -245,15 +457,13 @@ function App() {
             <div className="roadmap-footer">
               <strong>Next recommended action:</strong>
               <p>
-                Focus on the missing skills shown in your career analysis
-                and build projects that demonstrate them.
+                Focus on the missing skills shown in your career analysis and build
+                projects that demonstrate them.
               </p>
             </div>
-
           </div>
         </div>
       )}
-
     </div>
   );
 }

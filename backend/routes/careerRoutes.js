@@ -1,9 +1,14 @@
-
 const express = require("express");
+const axios = require("axios");
 const router = express.Router();
+const multer = require("multer");
+const FormData = require("form-data");
+const upload = multer({ storage: multer.memoryStorage() });
 
 const pool = require("../config/database");
 const authenticateToken = require("../middleware/authMiddleware");
+
+const ML_SERVICE_URL = process.env.ML_SERVICE_URL || "http://127.0.0.1:8000";
 
 router.post("/analyze", authenticateToken, async (req, res) => {
   let client;
@@ -15,7 +20,6 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       education = "",
     } = req.body;
 
-    // Validate input
     if (!Array.isArray(skills) || !Array.isArray(interests)) {
       return res.status(400).json({
         success: false,
@@ -30,7 +34,6 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       });
     }
 
-    // Normalize user input
     const userSkills = skills
       .filter((skill) => typeof skill === "string")
       .map((skill) => skill.trim().toLowerCase())
@@ -41,10 +44,8 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       .map((interest) => interest.trim().toLowerCase())
       .filter(Boolean);
 
-    // Get a database connection
     client = await pool.connect();
 
-    // Fetch careers and required skills
     const result = await client.query(`
       SELECT
         c.id,
@@ -61,7 +62,6 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       ORDER BY c.id, s.name
     `);
 
-    // Group skills under careers
     const careerMap = new Map();
 
     result.rows.forEach((row) => {
@@ -84,70 +84,56 @@ router.post("/analyze", authenticateToken, async (req, res) => {
     });
 
     const careers = Array.from(careerMap.values());
+    let topRecommendations = [];
 
-    // Calculate recommendations
-    const recommendations = careers.map((career) => {
-      const matchedSkills = career.skills.filter((requiredSkill) =>
-        userSkills.includes(requiredSkill.name)
-      );
+    // Call Python ML Service
+    try {
+      const mlResponse = await axios.post(`${ML_SERVICE_URL}/analyze`, {
+        user_skills: userSkills,
+        user_interests: userInterests,
+        education,
+        careers,
+      });
+      topRecommendations = mlResponse.data.recommendations;
+    } catch (mlError) {
+      console.warn("ML Service unavailable, falling back to rule-based scoring:", mlError.message);
 
-      const skillGaps = career.skills.filter(
-        (requiredSkill) =>
-          !userSkills.includes(requiredSkill.name)
-      );
+      const recommendations = careers.map((career) => {
+        const matchedSkills = career.skills.filter((requiredSkill) =>
+          userSkills.includes(requiredSkill.name)
+        );
+        const skillGaps = career.skills.filter(
+          (requiredSkill) => !userSkills.includes(requiredSkill.name)
+        );
+        const totalImportance = career.skills.reduce((sum, skill) => sum + skill.importance, 0);
+        const matchedImportance = matchedSkills.reduce((sum, skill) => sum + skill.importance, 0);
 
-      const totalImportance = career.skills.reduce(
-        (sum, skill) => sum + skill.importance,
-        0
-      );
+        let score = totalImportance > 0 ? Math.round((matchedImportance / totalImportance) * 100) : 0;
+        const interestMatch = userInterests.some((interest) =>
+          career.career.toLowerCase().includes(interest)
+        );
+        if (interestMatch) score = Math.min(score + 5, 100);
 
-      const matchedImportance = matchedSkills.reduce(
-        (sum, skill) => sum + skill.importance,
-        0
-      );
+        return {
+          careerId: career.id,
+          career: career.career,
+          description: career.description,
+          matchScore: score,
+          matchedSkills: matchedSkills.map((skill) => skill.name),
+          skillGaps: skillGaps.map((skill) => skill.name),
+          roadmap: career.roadmap,
+        };
+      });
 
-      let score =
-        totalImportance > 0
-          ? Math.round(
-              (matchedImportance / totalImportance) * 100
-            )
-          : 0;
+      recommendations.sort((a, b) => b.matchScore - a.matchScore);
+      topRecommendations = recommendations.slice(0, 5);
+    }
 
-      // Interest bonus
-      const interestMatch = userInterests.some((interest) =>
-        career.career.toLowerCase().includes(interest)
-      );
-
-      if (interestMatch) {
-        score = Math.min(score + 5, 100);
-      }
-
-      return {
-        careerId: career.id,
-        career: career.career,
-        description: career.description,
-        matchScore: score,
-        matchedSkills: matchedSkills.map((skill) => skill.name),
-        skillGaps: skillGaps.map((skill) => skill.name),
-        roadmap: career.roadmap,
-      };
-    });
-
-    // Sort recommendations
-    recommendations.sort(
-      (a, b) => b.matchScore - a.matchScore
-    );
-
-    const topRecommendations = recommendations.slice(0, 5);
-
-    // Start transaction
     await client.query("BEGIN");
 
     try {
-      // Create a profile-based resume record
       const resumeResult = await client.query(
-        `INSERT INTO resumes
-          (user_id, title, resume_text)
+        `INSERT INTO resumes (user_id, title, resume_text)
          VALUES ($1, $2, $3)
          RETURNING id`,
         [
@@ -163,10 +149,8 @@ router.post("/analyze", authenticateToken, async (req, res) => {
 
       const resumeId = resumeResult.rows[0].id;
 
-      // Save analysis results
       const analysisResult = await client.query(
-        `INSERT INTO analyses
-          (
+        `INSERT INTO analyses (
             user_id,
             resume_id,
             match_score,
@@ -212,7 +196,6 @@ router.post("/analyze", authenticateToken, async (req, res) => {
     }
   } catch (error) {
     console.error("Career analysis error:", error);
-
     return res.status(500).json({
       success: false,
       message: "Career analysis failed",
@@ -253,7 +236,6 @@ router.get("/history", authenticateToken, async (req, res) => {
       count: result.rows.length,
       history: result.rows,
     });
-
   } catch (error) {
     console.error("Career history error:", error);
 
@@ -263,6 +245,36 @@ router.get("/history", authenticateToken, async (req, res) => {
     });
   }
 });
+router.post("/upload-resume", authenticateToken, upload.single("resume"), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, message: "No PDF file uploaded" });
+  }
 
+  try {
+    const skillRows = await pool.query("SELECT name FROM skills");
+    const knownSkills = skillRows.rows.map((r) => r.name);
+
+    const form = new FormData();
+    form.append("file", req.file.buffer, {
+      filename: req.file.originalname,
+      contentType: req.file.mimetype,
+    });
+    form.append("known_skills", JSON.stringify(knownSkills));
+
+    const parseResponse = await axios.post(`${ML_SERVICE_URL}/parse-resume`, form, {
+      headers: form.getHeaders(),
+    });
+
+    return res.status(200).json({
+      success: true,
+      filename: parseResponse.data.filename,
+      resumeText: parseResponse.data.resume_text,
+      extractedSkills: parseResponse.data.extracted_skills,
+    });
+  } catch (error) {
+    console.error("Resume parsing error:", error);
+    return res.status(500).json({ success: false, message: "Failed to parse resume" });
+  }
+});
 
 module.exports = router;

@@ -18,3 +18,8 @@ npm-debug.log*
 
 # OS files
 .DS_Store
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
