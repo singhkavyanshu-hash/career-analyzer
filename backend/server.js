@@ -1,6 +1,8 @@
 require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
+const fs = require("fs");
+const path = require("path");
 const pool = require("./config/database");
 const authRoutes = require("./routes/authRoutes");
 const careerRoutes = require("./routes/careerRoutes");
@@ -39,6 +41,17 @@ app.get("/api/db-test", async (req, res) => {
       success: false,
       message: "Database connection failed",
     });
+  }
+});
+
+// Temporary one-time seed route (remove after running once)
+app.get("/api/seed-once", async (req, res) => {
+  try {
+    const sql = fs.readFileSync(path.join(__dirname, "seed.sql"), "utf8");
+    await pool.query(sql);
+    res.send("Database seeded successfully!");
+  } catch (err) {
+    res.status(500).send("Seed error: " + err.message);
   }
 });
 
