@@ -25,5 +25,5 @@ A full-stack web application that analyzes PDF resumes and user skills to genera
 
 1. **Clone the repository**
    ```bash
-  git clone https://github.com/singhkavyanshu-hash/career-analyzer.git
-cd career-analyzer
+   git clone https://github.com/singhkavyanshu-hash/career-analyzer.git
+   cd career-analyzer
