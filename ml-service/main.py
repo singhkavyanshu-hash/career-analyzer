@@ -1,13 +1,47 @@
-from fastapi import FastAPI
+import io
+import json
+import os
+import numpy as np
+import pdfplumber
+import requests
+from fastapi import FastAPI, File, Form, UploadFile
 from pydantic import BaseModel
-from sentence_transformers import SentenceTransformer, util
 
 app = FastAPI()
-model = SentenceTransformer("all-MiniLM-L6-v2")
+
+HF_TOKEN = os.getenv("HF_TOKEN", "")
+HF_API_URL = (
+    "https://api-inference.huggingface.co/pipeline/feature-extraction/"
+    "sentence-transformers/all-MiniLM-L6-v2"
+)
+
+
+def get_embeddings(texts: list[str]) -> np.ndarray:
+    """Fetch normalized embeddings from Hugging Face Inference API."""
+    if not texts:
+        return np.array([])
+    headers = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
+    resp = requests.post(
+        HF_API_URL,
+        headers=headers,
+        json={"inputs": texts, "options": {"wait_for_model": True}},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return np.array(resp.json(), dtype=np.float32)
+
+
+def cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
+    denom = np.linalg.norm(a) * np.linalg.norm(b)
+    if denom == 0:
+        return 0.0
+    return float(np.dot(a, b) / denom)
+
 
 class SkillItem(BaseModel):
     name: str
     importance: float = 1.0
+
 
 class CareerItem(BaseModel):
     id: int
@@ -16,11 +50,18 @@ class CareerItem(BaseModel):
     roadmap: list[str] = []
     skills: list[SkillItem] = []
 
+
 class HybridAnalysisRequest(BaseModel):
     user_skills: list[str]
     user_interests: list[str] = []
     education: str = ""
     careers: list[CareerItem]
+
+
+@app.get("/")
+def health():
+    return {"status": "ok", "service": "career-analyzer-ml"}
+
 
 @app.post("/analyze")
 def analyze_career(data: HybridAnalysisRequest):
@@ -33,15 +74,27 @@ def analyze_career(data: HybridAnalysisRequest):
         user_profile_parts.append("Education: " + data.education)
 
     user_text = ". ".join(user_profile_parts) if user_profile_parts else "general software"
-    user_embedding = model.encode(user_text, convert_to_tensor=True)
+
+    role_texts = [
+        f"{c.career}. {c.description or ''}. Required skills: {', '.join(s.name for s in c.skills)}"
+        for c in data.careers
+    ]
+
+    # Single batched API call for user + all careers
+    try:
+        all_embs = get_embeddings([user_text] + role_texts)
+        user_emb = all_embs[0]
+        role_embs = all_embs[1:]
+    except Exception:
+        user_emb = None
+        role_embs = [None] * len(data.careers)
 
     user_skills_set = {s.strip().lower() for s in data.user_skills}
     user_interests_lower = [i.strip().lower() for i in data.user_interests]
 
     recommendations = []
 
-    for c in data.careers:
-        # 1. Exact weighted skill match
+    for idx, c in enumerate(data.careers):
         matched_skills = [s for s in c.skills if s.name.lower() in user_skills_set]
         skill_gaps = [s for s in c.skills if s.name.lower() not in user_skills_set]
 
@@ -49,16 +102,13 @@ def analyze_career(data: HybridAnalysisRequest):
         matched_importance = sum(s.importance for s in matched_skills)
         exact_score = (matched_importance / total_importance) if total_importance > 0 else 0.0
 
-        # 2. Semantic embedding similarity (captures synonyms, related tech & interests)
-        role_skills_str = ", ".join(s.name for s in c.skills)
-        role_text = f"{c.career}. {c.description or ''}. Required skills: {role_skills_str}"
-        role_embedding = model.encode(role_text, convert_to_tensor=True)
-        semantic_score = max(0.0, util.cos_sim(user_embedding, role_embedding).item())
+        if user_emb is not None and role_embs[idx] is not None:
+            semantic_score = max(0.0, cosine_sim(user_emb, role_embs[idx]))
+        else:
+            semantic_score = exact_score
 
-        # 3. Hybrid Score: 60% weighted exact match + 40% ML semantic similarity
         hybrid_score = round(((0.6 * exact_score) + (0.4 * semantic_score)) * 100)
 
-        # Interest bonus
         if any(interest in c.career.lower() for interest in user_interests_lower):
             hybrid_score = min(hybrid_score + 5, 100)
 
@@ -77,15 +127,11 @@ def analyze_career(data: HybridAnalysisRequest):
     recommendations.sort(key=lambda x: x["matchScore"], reverse=True)
     return {"recommendations": recommendations[:5]}
 
-import io
-import json
-import pdfplumber
-from fastapi import UploadFile, File, Form
 
 @app.post("/parse-resume")
 async def parse_resume(
     file: UploadFile = File(...),
-    known_skills: str = Form(...)
+    known_skills: str = Form(...),
 ):
     pdf_bytes = await file.read()
     extracted_text = ""
@@ -99,27 +145,26 @@ async def parse_resume(
     text_lower = extracted_text.lower()
     skill_vocab: list[str] = json.loads(known_skills)
 
-    # 1. Exact normalized match against your PostgreSQL skills table
-    detected_skills = [
-        skill for skill in skill_vocab
-        if skill.lower() in text_lower
-    ]
+    # 1. Exact normalized match against PostgreSQL skills table
+    detected_skills = [skill for skill in skill_vocab if skill.lower() in text_lower]
 
-    # 2. Semantic match for variations/phrases
+    # 2. Semantic match for remaining skills via HF Inference API
     remaining_skills = [s for s in skill_vocab if s not in detected_skills]
-    if remaining_skills and extracted_text.strip():
-        lines = [line.strip() for line in extracted_text.splitlines() if len(line.strip()) > 3]
-        if lines:
-            line_embeddings = model.encode(lines, convert_to_tensor=True)
-            skill_embeddings = model.encode(remaining_skills, convert_to_tensor=True)
-            cos_scores = util.cos_sim(skill_embeddings, line_embeddings)
+    lines = [line.strip() for line in extracted_text.splitlines() if len(line.strip()) > 3]
 
-            for idx, skill in enumerate(remaining_skills):
-                if cos_scores[idx].max().item() >= 0.68:
+    if remaining_skills and lines:
+        try:
+            skill_embs = get_embeddings(remaining_skills)
+            line_embs = get_embeddings(lines[:40])
+            for i, skill in enumerate(remaining_skills):
+                max_sim = max(cosine_sim(skill_embs[i], le) for le in line_embs)
+                if max_sim >= 0.68:
                     detected_skills.append(skill)
+        except Exception:
+            pass
 
     return {
         "filename": file.filename,
         "resume_text": extracted_text.strip(),
-        "extracted_skills": sorted(list(set(detected_skills)))
+        "extracted_skills": sorted(list(set(detected_skills))),
     }
