@@ -1,8 +1,6 @@
 require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
-const fs = require("fs");
-const path = require("path");
 const pool = require("./config/database");
 const authRoutes = require("./routes/authRoutes");
 const careerRoutes = require("./routes/careerRoutes");
@@ -41,37 +39,6 @@ app.get("/api/db-test", async (req, res) => {
       success: false,
       message: "Database connection failed",
     });
-  }
-});
-
-// Temporary one-time seed route (remove after running once)
-app.get("/api/seed-once", async (req, res) => {
-  try {
-    // 1. Ensure tables exist without failing on already-created tables
-    const schemaPath = path.join(__dirname, "../database/schema.sql");
-    if (fs.existsSync(schemaPath)) {
-      const schemaSql = fs
-        .readFileSync(schemaPath, "utf8")
-        .replace(/CREATE TABLE\s+(?!IF NOT EXISTS)/gi, "CREATE TABLE IF NOT EXISTS ");
-      await pool.query(schemaSql);
-    }
-
-    // 2. Ensure the roadmap column exists
-    await pool.query(
-      "ALTER TABLE careers ADD COLUMN IF NOT EXISTS roadmap JSONB DEFAULT '[]'::jsonb;"
-    );
-
-    // 3. Run seed.sql (filtering out psql backslash meta-commands)
-    const rawSql = fs.readFileSync(path.join(__dirname, "seed.sql"), "utf8");
-    const cleanSql = rawSql
-      .split("\n")
-      .filter((line) => !line.trimStart().startsWith("\\"))
-      .join("\n");
-    await pool.query(cleanSql);
-
-    res.send("Database schema created and seeded successfully!");
-  } catch (err) {
-    res.status(500).send("Seed error: " + err.message);
   }
 });
 
