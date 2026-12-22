@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict MwendoQ9ZNPOAWCyGOdJ9UcZ40BMbO7j0rl100bNJi4fQH6VBXoEG3uaaKVE3kQ
+\restrict Bka2Z4W1La8btcJd3vTr8CrgCDWNilDeJIChBoK7TjskoStwkrbCA6FN5c7N45d
 
 -- Dumped from database version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
 -- Dumped by pg_dump version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
@@ -87,5 +87,5 @@ SELECT pg_catalog.setval('public.skills_id_seq', 10, true);
 -- PostgreSQL database dump complete
 --
 
-\unrestrict MwendoQ9ZNPOAWCyGOdJ9UcZ40BMbO7j0rl100bNJi4fQH6VBXoEG3uaaKVE3kQ
+\unrestrict Bka2Z4W1La8btcJd3vTr8CrgCDWNilDeJIChBoK7TjskoStwkrbCA6FN5c7N45d
 
