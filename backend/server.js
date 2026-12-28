@@ -1,4 +1,7 @@
 require("dotenv").config();
+if (!process.env.JWT_SECRET?.trim()) {
+  throw new Error("Set JWT_SECRET in backend/.env before starting the API.");
+}
 const express = require("express");
 const cors = require("cors");
 const pool = require("./config/database");

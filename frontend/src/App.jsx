@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import "./App.css";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5001/api";
@@ -27,7 +27,21 @@ function App() {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const handleLogout = () => {
+  // Discard responses from an old account after logout or session expiry.
+  const session = useRef(0);
+  const handleLogout = (message = "") => {
+    session.current += 1;
+    setAuthForm({ name: "", email: "", password: "" });
+    setAuthError(message);
+    setSkills("");
+    setInterests("");
+    setEducation("");
+    setError("");
+    setResumeFile(null);
+    setUploadMessage("");
+    setUploading(false);
+    setHistoryLoading(false);
+    setLoading(false);
     localStorage.removeItem("token");
     setToken("");
     setRecommendations([]);
@@ -37,6 +51,7 @@ function App() {
   };
 
   const fetchHistory = async () => {
+    const requestSession = session.current;
     setHistoryLoading(true);
     setError("");
     try {
@@ -44,18 +59,20 @@ function App() {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await response.json();
-      if (response.status === 401) {
-        handleLogout();
-        throw new Error("Session expired. Please log in again.");
+      if (requestSession !== session.current) return;
+      if (response.status === 401 || response.status === 403) {
+        handleLogout("Session expired. Please log in again.");
+        return;
       }
       if (!response.ok || !data.success) {
         throw new Error(data.message || "Failed to load history");
       }
       setHistory(data.history || []);
     } catch (err) {
+      if (requestSession !== session.current) return;
       setError(err.message || "Unable to fetch analysis history.");
     } finally {
-      setHistoryLoading(false);
+      if (requestSession === session.current) setHistoryLoading(false);
     }
   };
 
@@ -93,6 +110,7 @@ function App() {
 
       if (data.token) {
         localStorage.setItem("token", data.token);
+        setAuthForm({ name: "", email: "", password: "" });
         setToken(data.token);
       } else {
         setAuthMode("login");
@@ -109,7 +127,9 @@ function App() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setResumeFile(file);
+    const requestSession = session.current;
+    e.target.value = "";
+    setResumeFile(null);
     setUploading(true);
     setUploadMessage("");
     setError("");
@@ -128,9 +148,10 @@ function App() {
 
       const data = await response.json();
 
-      if (response.status === 401) {
-        handleLogout();
-        throw new Error("Session expired. Please log in again.");
+      if (requestSession !== session.current) return;
+      if (response.status === 401 || response.status === 403) {
+        handleLogout("Session expired. Please log in again.");
+        return;
       }
 
       if (!response.ok || !data.success) {
@@ -138,20 +159,31 @@ function App() {
       }
 
       const extracted = data.extractedSkills || [];
+      if (!extracted.length) {
+        setError("No known skills found. Enter your skills manually.");
+        return;
+      }
+      // A new profile should not display recommendations from the previous analysis.
+      setRecommendations([]);
+      setSelectedCareer(null);
+      setResumeFile(file);
       setSkills(extracted.join(", "));
+      const method = data.extractionMode === "hybrid" ? "keywords and similarity" : "keywords";
       setUploadMessage(
-        `Extracted ${extracted.length} skills from ${data.filename}. Review or edit below before analyzing.`
+        `Found ${extracted.length} skills using ${method}. Review or edit below before analyzing.`
       );
     } catch (err) {
+      if (requestSession !== session.current) return;
       setError(err.message || "Resume upload failed");
     } finally {
-      setUploading(false);
+      if (requestSession === session.current) setUploading(false);
     }
   };
 
   const handleAnalyze = async (e) => {
     e.preventDefault();
 
+    const requestSession = session.current;
     setLoading(true);
     setError("");
     setRecommendations([]);
@@ -172,9 +204,10 @@ function App() {
 
       const data = await response.json();
 
-      if (response.status === 401) {
-        handleLogout();
-        throw new Error("Session expired. Please log in again.");
+      if (requestSession !== session.current) return;
+      if (response.status === 401 || response.status === 403) {
+        handleLogout("Session expired. Please log in again.");
+        return;
       }
 
       if (!response.ok || !data.success) {
@@ -183,13 +216,13 @@ function App() {
 
       setRecommendations(data.recommendations || []);
     } catch (err) {
-      console.error("Analysis error:", err);
+      if (requestSession !== session.current) return;
       setError(
         err.message ||
           "Unable to analyze your profile. Please check whether the backend is running."
       );
     } finally {
-      setLoading(false);
+      if (requestSession === session.current) setLoading(false);
     }
   };
 
@@ -199,7 +232,7 @@ function App() {
         <section className="hero">
           <h1>Career Analyzer</h1>
           <p>
-            Sign in to upload your resume and get ML-powered career recommendations.
+            Sign in to upload your résumé and get career recommendations.
           </p>
         </section>
 
@@ -234,7 +267,7 @@ function App() {
                   <label>Name</label>
                   <input
                     type="text"
-                    placeholder="Kavyanshu Singh"
+                    placeholder="Your name"
                     value={authForm.name}
                     onChange={(e) =>
                       setAuthForm({ ...authForm, name: e.target.value })
@@ -303,14 +336,13 @@ function App() {
               History
             </button>
           </div>
-          <button className="logout-button" onClick={handleLogout}>
+          <button className="logout-button" onClick={() => handleLogout()}>
             Logout
           </button>
         </div>
         <h1>Career Analyzer</h1>
         <p>
-          Upload your resume or enter your skills to get hybrid ML-powered career
-          matches.
+          Upload your résumé or enter your skills to compare career paths.
         </p>
       </section>
 
@@ -324,18 +356,22 @@ function App() {
             <div className="upload-box">
               <label htmlFor="resume-upload" className="upload-label">
                 {uploading
-                  ? "Parsing Resume with ML..."
+                  ? "Reading PDF..."
                   : resumeFile
                   ? `Uploaded: ${resumeFile.name} (Click to change)`
-                  : "Upload PDF Resume (Auto-fill Skills)"}
+                  : "Upload PDF résumé (up to 5 MiB)"}
               </label>
               <input
                 id="resume-upload"
                 type="file"
                 accept=".pdf"
                 onChange={handleResumeUpload}
-                disabled={uploading}
+                disabled={uploading || loading}
               />
+              <p className="career-description">
+                When ML is enabled, résumé excerpts and profile details may be sent to
+                Hugging Face for matching. Remove personal details before uploading.
+              </p>
               {uploadMessage && <p className="upload-success">{uploadMessage}</p>}
             </div>
 
@@ -343,6 +379,7 @@ function App() {
               <label>Skills (comma-separated)</label>
               <textarea
                 rows="3"
+                disabled={uploading}
                 placeholder="Java, JavaScript, React, HTML, CSS..."
                 value={skills}
                 onChange={(e) => setSkills(e.target.value)}
@@ -366,7 +403,7 @@ function App() {
                 required
               />
 
-              <button type="submit" disabled={loading}>
+              <button type="submit" disabled={loading || uploading}>
                 {loading ? "Analyzing Profile..." : "Analyze My Career"}
               </button>
             </form>
@@ -380,8 +417,10 @@ function App() {
               <div className="results-header">
                 <h2>Career Recommendations</h2>
                 <p>
-                  Ranked using 60% weighted exact skill match + 40% ML semantic
-                  similarity.
+                  {recommendations[0].scoringMode === "hybrid"
+                    ? "60% weighted skill match + 40% semantic similarity."
+                    : "Weighted skills only. Semantic similarity was unavailable."}
+                  {" "}An interest that matches part of a role title adds up to 5 points.
                 </p>
               </div>
 
@@ -407,16 +446,16 @@ function App() {
                     />
                   </div>
 
-                  {/* Hybrid ML Score Breakdown */}
-                  {(career.exactScore !== undefined ||
-                    career.semanticScore !== undefined) && (
+                  {career.exactScore != null && (
                     <div className="score-breakdown">
                       <span className="score-pill exact">
                         Exact Skill Match: {career.exactScore ?? 0}%
                       </span>
-                      <span className="score-pill semantic">
-                        ML Semantic Match: {career.semanticScore ?? 0}%
-                      </span>
+                      {career.semanticScore != null && (
+                        <span className="score-pill semantic">
+                          ML Semantic Match: {career.semanticScore}%
+                        </span>
+                      )}
                     </div>
                   )}
 
@@ -469,7 +508,7 @@ function App() {
             <h2>Analysis History</h2>
             {error && <p className="error">{error}</p>}
             {historyLoading && <p>Loading past analyses...</p>}
-            {!historyLoading && history.length === 0 && (
+            {!error && !historyLoading && history.length === 0 && (
               <p className="career-description">
                 No past analyses yet. Run your first career analysis to see it
                 here.
@@ -491,6 +530,9 @@ function App() {
                         {item.match_score}% Match
                       </span>
                     </div>
+                    {topRec?.scoringMode === "skills_only" && (
+                      <p className="career-description">Weighted skills only</p>
+                    )}
                     {item.education && (
                       <p className="career-description">
                         Education: {item.education}
@@ -541,15 +583,16 @@ function App() {
                 />
               </div>
 
-              {(selectedCareer.exactScore !== undefined ||
-                selectedCareer.semanticScore !== undefined) && (
+              {selectedCareer.exactScore != null && (
                 <div className="score-breakdown">
                   <span className="score-pill exact">
                     Exact: {selectedCareer.exactScore ?? 0}%
                   </span>
-                  <span className="score-pill semantic">
-                    Semantic: {selectedCareer.semanticScore ?? 0}%
-                  </span>
+                  {selectedCareer.semanticScore != null && (
+                    <span className="score-pill semantic">
+                      Semantic: {selectedCareer.semanticScore}%
+                    </span>
+                  )}
                 </div>
               )}
             </div>

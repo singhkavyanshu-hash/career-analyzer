@@ -3,11 +3,27 @@ const axios = require("axios");
 const router = express.Router();
 const multer = require("multer");
 const FormData = require("form-data");
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 },
+});
+
+function readResume(req, res, next) {
+  upload.single("resume")(req, res, (error) => {
+    if (!error) return next();
+    const tooLarge = error.code === "LIMIT_FILE_SIZE";
+    return res.status(tooLarge ? 413 : 400).json({
+      success: false,
+      message: tooLarge ? "PDF must be smaller than 5 MiB." : "Upload one PDF in the resume field.",
+    });
+  });
+}
 
 const pool = require("../config/database");
 const authenticateToken = require("../middleware/authMiddleware");
 
+// Use the same aliases when FastAPI is unavailable and Express scores the profile.
+const skillAliases = new Map([["html5", "html"], ["css3", "css"]]);
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || "http://127.0.0.1:8000";
 
 router.post("/analyze", authenticateToken, async (req, res) => {
@@ -18,7 +34,7 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       skills = [],
       interests = [],
       education = "",
-    } = req.body;
+    } = req.body || {};
 
     if (!Array.isArray(skills) || !Array.isArray(interests)) {
       return res.status(400).json({
@@ -34,19 +50,25 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       });
     }
 
-    const userSkills = skills
-      .filter((skill) => typeof skill === "string")
-      .map((skill) => skill.trim().toLowerCase())
-      .filter(Boolean);
+    const userSkills = [...new Set(
+      skills
+        .filter((skill) => typeof skill === "string")
+        .map((skill) => skill.trim().toLowerCase())
+        .filter(Boolean)
+        .map((skill) => skillAliases.get(skill) ?? skill)
+    )];
 
     const userInterests = interests
       .filter((interest) => typeof interest === "string")
       .map((interest) => interest.trim().toLowerCase())
       .filter(Boolean);
 
-    client = await pool.connect();
+    if (!userSkills.length) {
+      return res.status(400).json({ success: false, message: "Enter at least one skill." });
+    }
 
-    const result = await client.query(`
+    // Don't hold a pooled connection while waiting for the ML service.
+    const result = await pool.query(`
       SELECT
         c.id,
         c.title,
@@ -83,7 +105,13 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       }
     });
 
-    const careers = Array.from(careerMap.values());
+    const careers = Array.from(careerMap.values()).filter((career) => career.skills.length);
+    if (!careers.length) {
+      return res.status(503).json({
+        success: false,
+        message: "No career skills configured. Run npm run seed in backend.",
+      });
+    }
     let topRecommendations = [];
 
     // Call Python ML Service
@@ -93,8 +121,15 @@ router.post("/analyze", authenticateToken, async (req, res) => {
         user_interests: userInterests,
         education,
         careers,
-      });
-      topRecommendations = mlResponse.data.recommendations;
+      }, { timeout: 35000 });
+      const received = mlResponse.data?.recommendations;
+      if (!Array.isArray(received) || !received.length ||
+          received.some((item) => !Number.isFinite(item?.matchScore) ||
+            !Array.isArray(item.roadmap) || !Array.isArray(item.matchedSkills) ||
+            !Array.isArray(item.skillGaps))) {
+        throw new Error("Unexpected ML response");
+      }
+      topRecommendations = received;
     } catch (mlError) {
       console.warn("ML Service unavailable, falling back to rule-based scoring:", mlError.message);
 
@@ -108,7 +143,8 @@ router.post("/analyze", authenticateToken, async (req, res) => {
         const totalImportance = career.skills.reduce((sum, skill) => sum + skill.importance, 0);
         const matchedImportance = matchedSkills.reduce((sum, skill) => sum + skill.importance, 0);
 
-        let score = totalImportance > 0 ? Math.round((matchedImportance / totalImportance) * 100) : 0;
+        const exactScore = totalImportance > 0 ? Math.round((matchedImportance / totalImportance) * 100) : 0;
+        let score = exactScore;
         const interestMatch = userInterests.some((interest) =>
           career.career.toLowerCase().includes(interest)
         );
@@ -119,6 +155,9 @@ router.post("/analyze", authenticateToken, async (req, res) => {
           career: career.career,
           description: career.description,
           matchScore: score,
+          exactScore,
+          semanticScore: null,
+          scoringMode: "skills_only",
           matchedSkills: matchedSkills.map((skill) => skill.name),
           skillGaps: skillGaps.map((skill) => skill.name),
           roadmap: career.roadmap,
@@ -129,6 +168,7 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       topRecommendations = recommendations.slice(0, 5);
     }
 
+    client = await pool.connect();
     await client.query("BEGIN");
 
     try {
@@ -195,7 +235,7 @@ router.post("/analyze", authenticateToken, async (req, res) => {
       throw error;
     }
   } catch (error) {
-    console.error("Career analysis error:", error);
+    console.error("Career analysis error:", error.code || error.message);
     return res.status(500).json({
       success: false,
       message: "Career analysis failed",
@@ -227,7 +267,7 @@ router.get("/history", authenticateToken, async (req, res) => {
        JOIN resumes r
          ON a.resume_id = r.id
        WHERE a.user_id = $1
-       ORDER BY a.created_at DESC`,
+       ORDER BY a.created_at DESC, a.id DESC`,
       [userId]
     );
 
@@ -245,12 +285,15 @@ router.get("/history", authenticateToken, async (req, res) => {
     });
   }
 });
-router.post("/upload-resume", authenticateToken, upload.single("resume"), async (req, res) => {
+router.post("/upload-resume", authenticateToken, readResume, async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: "No PDF file uploaded" });
   }
 
   try {
+    if (req.file.buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+      return res.status(415).json({ success: false, message: "Upload a PDF document." });
+    }
     const skillRows = await pool.query("SELECT name FROM skills");
     const knownSkills = skillRows.rows.map((r) => r.name);
 
@@ -263,17 +306,29 @@ router.post("/upload-resume", authenticateToken, upload.single("resume"), async 
 
     const parseResponse = await axios.post(`${ML_SERVICE_URL}/parse-resume`, form, {
       headers: form.getHeaders(),
+      timeout: 65000,
     });
 
     return res.status(200).json({
       success: true,
       filename: parseResponse.data.filename,
-      resumeText: parseResponse.data.resume_text,
+      extractionMode: parseResponse.data.extraction_mode,
       extractedSkills: parseResponse.data.extracted_skills,
     });
   } catch (error) {
-    console.error("Resume parsing error:", error);
-    return res.status(500).json({ success: false, message: "Failed to parse resume" });
+    // Do not log Axios request bodies: they can contain a complete resume.
+    const status = error.response?.status;
+    if ([413, 415, 422].includes(status)) {
+      return res.status(status).json({
+        success: false,
+        message: error.response.data?.detail || "Use a readable, text-based PDF.",
+      });
+    }
+    console.error("Resume parsing error:", error.code || status || "unknown");
+    return res.status(502).json({
+      success: false,
+      message: "Resume parsing unavailable. Try again or enter skills manually.",
+    });
   }
 });
 
