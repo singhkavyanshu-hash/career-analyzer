@@ -45,6 +45,7 @@ CREATE TABLE careers (
     id SERIAL PRIMARY KEY,
     title VARCHAR(150) UNIQUE NOT NULL,
     description TEXT,
+    roadmap JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

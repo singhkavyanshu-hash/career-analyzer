@@ -1,34 +1,76 @@
 import io
 import json
+import logging
 import os
+import re
+from threading import Lock
+
 import numpy as np
 import pdfplumber
 import requests
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 app = FastAPI()
 
-HF_TOKEN = os.getenv("HF_TOKEN", "")
+logger = logging.getLogger("uvicorn.error")
+EMBEDDING_BACKEND = os.getenv("EMBEDDING_BACKEND", "hf").strip().lower()
+if EMBEDDING_BACKEND not in {"hf", "local"}:
+    raise ValueError("EMBEDDING_BACKEND must be hf or local")
+
+HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 HF_API_URL = (
-    "https://api-inference.huggingface.co/pipeline/feature-extraction/"
-    "sentence-transformers/all-MiniLM-L6-v2"
+    "https://router.huggingface.co/hf-inference/models/"
+    "sentence-transformers/all-MiniLM-L6-v2/pipeline/feature-extraction"
 )
+MAX_PDF_SIZE = 5 * 1024 * 1024
+SKILL_ALIASES = {"html5": "html", "css3": "css"}
+
+
+_local_model = None
+_model_lock = Lock()
+
+
+def embeddings_enabled() -> bool:
+    return EMBEDDING_BACKEND == "local" or bool(HF_TOKEN)
+
+
+def local_embeddings(texts: list[str]) -> list:
+    """Load the optional CPU model once per worker, including on concurrent requests."""
+    global _local_model
+    with _model_lock:
+        if _local_model is None:
+            from fastembed import TextEmbedding
+
+            _local_model = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    return list(_local_model.embed(texts))
 
 
 def get_embeddings(texts: list[str]) -> np.ndarray:
-    """Fetch normalized embeddings from Hugging Face Inference API."""
-    if not texts:
-        return np.array([])
-    headers = {"Authorization": f"Bearer {HF_TOKEN}"} if HF_TOKEN else {}
-    resp = requests.post(
-        HF_API_URL,
-        headers=headers,
-        json={"inputs": texts, "options": {"wait_for_model": True}},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    return np.array(resp.json(), dtype=np.float32)
+    """Return one finite, nonzero embedding per text, or fail as a batch."""
+    if EMBEDDING_BACKEND == "local":
+        try:
+            raw = local_embeddings(texts)
+        except Exception as exc:
+            # FastEmbed, its downloader and ONNX Runtime can raise different errors.
+            raise ValueError(f"Local embedding failed: {type(exc).__name__}") from exc
+    else:
+        if not HF_TOKEN:
+            raise ValueError("No HF_TOKEN configured")
+        resp = requests.post(
+            HF_API_URL,
+            headers={"Authorization": f"Bearer {HF_TOKEN}"},
+            json={"inputs": texts, "truncate": True},
+            timeout=30,
+        )
+        resp.raise_for_status()
+        raw = resp.json()
+    vectors = np.asarray(raw, dtype=np.float32)
+    if (vectors.ndim != 2 or vectors.shape[0] != len(texts)
+            or not np.isfinite(vectors).all()
+            or np.any(np.linalg.norm(vectors, axis=1) == 0)):
+        raise ValueError("Unexpected embedding response")
+    return vectors
 
 
 def cosine_sim(a: np.ndarray, b: np.ndarray) -> float:
@@ -65,9 +107,14 @@ def health():
 
 @app.post("/analyze")
 def analyze_career(data: HybridAnalysisRequest):
+    user_skills = list(dict.fromkeys(
+        SKILL_ALIASES.get(skill, skill)
+        for skill in (value.strip().lower() for value in data.user_skills)
+        if skill
+    ))
     user_profile_parts = []
-    if data.user_skills:
-        user_profile_parts.append("Skills: " + ", ".join(data.user_skills))
+    if user_skills:
+        user_profile_parts.append("Skills: " + ", ".join(user_skills))
     if data.user_interests:
         user_profile_parts.append("Interests: " + ", ".join(data.user_interests))
     if data.education:
@@ -80,16 +127,15 @@ def analyze_career(data: HybridAnalysisRequest):
         for c in data.careers
     ]
 
-    # Single batched API call for user + all careers
-    try:
-        all_embs = get_embeddings([user_text] + role_texts)
-        user_emb = all_embs[0]
-        role_embs = all_embs[1:]
-    except Exception:
-        user_emb = None
-        role_embs = [None] * len(data.careers)
+    # A missing token or failed batch must not masquerade as a semantic score.
+    embeddings = None
+    if embeddings_enabled() and role_texts:
+        try:
+            embeddings = get_embeddings([user_text] + role_texts)
+        except (requests.RequestException, ValueError, TypeError, OverflowError) as exc:
+            logger.warning("Using weighted skills only: %s", type(exc.__cause__ or exc).__name__)
 
-    user_skills_set = {s.strip().lower() for s in data.user_skills}
+    user_skills_set = set(user_skills)
     user_interests_lower = [i.strip().lower() for i in data.user_interests]
 
     recommendations = []
@@ -102,14 +148,14 @@ def analyze_career(data: HybridAnalysisRequest):
         matched_importance = sum(s.importance for s in matched_skills)
         exact_score = (matched_importance / total_importance) if total_importance > 0 else 0.0
 
-        if user_emb is not None and role_embs[idx] is not None:
-            semantic_score = max(0.0, cosine_sim(user_emb, role_embs[idx]))
+        if embeddings is not None:
+            semantic_score = max(0.0, cosine_sim(embeddings[0], embeddings[idx + 1]))
+            hybrid_score = round((0.6 * exact_score + 0.4 * semantic_score) * 100)
         else:
-            semantic_score = exact_score
+            semantic_score = None
+            hybrid_score = round(exact_score * 100)
 
-        hybrid_score = round(((0.6 * exact_score) + (0.4 * semantic_score)) * 100)
-
-        if any(interest in c.career.lower() for interest in user_interests_lower):
+        if any(interest and interest in c.career.lower() for interest in user_interests_lower):
             hybrid_score = min(hybrid_score + 5, 100)
 
         recommendations.append({
@@ -118,7 +164,8 @@ def analyze_career(data: HybridAnalysisRequest):
             "description": c.description,
             "matchScore": hybrid_score,
             "exactScore": round(exact_score * 100),
-            "semanticScore": round(semantic_score * 100),
+            "semanticScore": round(semantic_score * 100) if semantic_score is not None else None,
+            "scoringMode": "hybrid" if semantic_score is not None else "skills_only",
             "matchedSkills": [s.name for s in matched_skills],
             "skillGaps": [s.name for s in skill_gaps],
             "roadmap": c.roadmap,
@@ -128,43 +175,67 @@ def analyze_career(data: HybridAnalysisRequest):
     return {"recommendations": recommendations[:5]}
 
 
+def match_skills(text: str, vocabulary: list[str]) -> list[str]:
+    """Match whole skill names, including punctuation such as C++ and Node.js."""
+    normalized = " ".join(text.casefold().split())
+    matches = []
+    for skill in vocabulary:
+        phrase = " ".join(skill.casefold().split())
+        if not phrase:
+            continue
+        names = [phrase] + [alias for alias, name in SKILL_ALIASES.items() if name == phrase]
+        pattern = r"(?<![\w+#])(?:" + "|".join(map(re.escape, names)) + r")(?![\w+#])"
+        if re.search(pattern, normalized):
+            matches.append(skill)
+    return matches
+
+
 @app.post("/parse-resume")
-async def parse_resume(
+def parse_resume(
     file: UploadFile = File(...),
     known_skills: str = Form(...),
 ):
-    pdf_bytes = await file.read()
-    extracted_text = ""
+    pdf_bytes = file.file.read(MAX_PDF_SIZE + 1)
+    if len(pdf_bytes) > MAX_PDF_SIZE:
+        raise HTTPException(413, "PDF exceeds the 5 MiB limit.")
+    if not pdf_bytes.startswith(b"%PDF-"):
+        raise HTTPException(415, "Upload a PDF document.")
+    try:
+        skill_vocab = json.loads(known_skills)
+        if not isinstance(skill_vocab, list) or not all(isinstance(s, str) for s in skill_vocab):
+            raise ValueError("Invalid vocabulary")
+    except ValueError:
+        raise HTTPException(422, "Expected a list of known skills.") from None
 
-    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-        for page in pdf.pages:
-            page_text = page.extract_text()
-            if page_text:
-                extracted_text += page_text + "\n"
+    try:
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            if len(pdf.pages) > 20:
+                raise HTTPException(422, "Use a resume with at most 20 pages.")
+            extracted_text = "\n".join(page.extract_text() or "" for page in pdf.pages).strip()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422, "Use a readable, unencrypted PDF.") from None
+    if not extracted_text:
+        raise HTTPException(422, "No text found. Use a text-based PDF or enter skills manually.")
 
-    text_lower = extracted_text.lower()
-    skill_vocab: list[str] = json.loads(known_skills)
-
-    # 1. Exact normalized match against PostgreSQL skills table
-    detected_skills = [skill for skill in skill_vocab if skill.lower() in text_lower]
-
-    # 2. Semantic match for remaining skills via HF Inference API
+    detected_skills = match_skills(extracted_text, skill_vocab)
     remaining_skills = [s for s in skill_vocab if s not in detected_skills]
     lines = [line.strip() for line in extracted_text.splitlines() if len(line.strip()) > 3]
-
-    if remaining_skills and lines:
+    mode = "keywords"
+    if embeddings_enabled() and remaining_skills and lines:
         try:
             skill_embs = get_embeddings(remaining_skills)
             line_embs = get_embeddings(lines[:40])
             for i, skill in enumerate(remaining_skills):
-                max_sim = max(cosine_sim(skill_embs[i], le) for le in line_embs)
-                if max_sim >= 0.68:
+                if max(cosine_sim(skill_embs[i], line) for line in line_embs) >= 0.68:
                     detected_skills.append(skill)
-        except Exception:
-            pass
+            mode = "hybrid"
+        except (requests.RequestException, ValueError, TypeError, OverflowError) as exc:
+            logger.warning("Using resume keywords only: %s", type(exc.__cause__ or exc).__name__)
 
     return {
         "filename": file.filename,
-        "resume_text": extracted_text.strip(),
-        "extracted_skills": sorted(list(set(detected_skills))),
+        "extraction_mode": mode,
+        "extracted_skills": sorted(set(detected_skills)),
     }
